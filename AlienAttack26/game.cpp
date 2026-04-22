@@ -1,158 +1,255 @@
-#include "gameHeader.h"
 /*
- *  game.cpp
- *     - A simple game loop that allows you to move the ship
- *       and eventually fire a missile. 
- *  AUTHOR: Initial work in this program was completed by Prof. Andy Harbert
- *          Prof. Pat Smith has made modifications (December 2021, 2024 upgrade to 3.0)
- */   
+ * File:    game.cpp
+ * Date:    Spring 2026
+ * Purpose: This is the main file for Alien Attack. It sets up the window
+ *          and all the game objects, then runs the main loop until somebody
+ *          wins, somebody loses, or the player closes the window.
+ *
+ *          Every frame the game loop does the same four things:
+ *             1. handle input (closing the window, firing missiles)
+ *             2. update game state (move stuff, check for hits)
+ *             3. update the HUD text (score and lives)
+ *             4. draw everything and show it on screen
+ *
+ * Author:  Initial work by Prof. Andy Harbert
+ *          Prof. Pat Smith modifications (December 2021, 2024 upgrade to 3.0)
+ *          Student: Xavier Schoen
+ */
 
+#include "gameHeader.h"
+
+ /*
+  * Name:    main
+  * Purpose: Where the whole program starts. Creates the window, builds the
+  *          ship and background and missile and army, then loops forever
+  *          handling input, updates, and drawing until the player quits or
+  *          the game ends.
+  * Input:   none
+  * Returns: 0 when the game ends cleanly, EXIT_FAILURE if the font won't load
+  */
 int main()
 {
-	// Create the window for graphics. 
-	//  The "aliens" is the text in the title bar on the window. 
-	RenderWindow window(VideoMode({ WINDOW_WIDTH, WINDOW_HEIGHT }), "Aliens!");
-	
-	// Limit the framerate to 60 frames per second
-	window.setFramerateLimit(60);
-	//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-	// To create a Sprite, which is a movable image on the display, 
-	// You must first create a Texture 
-	// a Texture is an image of pixels. You can load a .png file
-	//   or a bitmap file.  These files are in the "Resource files" section of
-	//   the solution explorer.  
-	// load textures from file into memory. This doesn't display anything yet.
-	// Notice we do this *before* going into animation loop.
+    // ---- Create the game window ----
+    RenderWindow window(VideoMode({ WINDOW_WIDTH, WINDOW_HEIGHT }), "Aliens!");  // the main game window
+    window.setFramerateLimit(60);   // lock at 60 frames per second so the game doesn't run too fast
 
-	// create the ship texture variable, load the image file. 
-	Texture shipTexture;
-	if (!shipTexture.loadFromFile("ship.png"))
-	{
-		cout << "Unable to load ship texture!" << endl;
-		exit(EXIT_FAILURE);
-	}
-	// create sprite and load the ship texture in it
-	Sprite ship(shipTexture); 
-  
-	// initial position of the ship will be approx middle of screen
-	float shipX = window.getSize().x / 2.0f;
-	float shipY = window.getSize().y / 2.0f;
-	ship.setPosition({ shipX, shipY });
-	ship.setScale({ 1.5, 1.5 });
+    // ---- Figure out where the ship should start ----
+    float shipStartX = window.getSize().x / SHIP_START_X_DIVISOR;   // center the ship horizontally
+    float shipStartY = window.getSize().y / SHIP_START_Y_DIVISOR;   // place the ship near the bottom
 
-	// We use the star texture as a background for space in the window.
-	//  it makes it more interesting. :)
-	Texture starsTexture;
-	if (!starsTexture.loadFromFile("stars.jpg"))
-	{
-		cout << "Unable to load stars texture!" << endl;
-		exit(EXIT_FAILURE);
-	}
+    // ---- Create the player-side Pixies (ship, background, player missile) ----
+    Pixie* ship = new Pixie("ship.png", shipStartX, shipStartY, PLAYER_SHIP_PIXIE);                 // player ship
+    Pixie* background = new Pixie("stars.jpg", SCREEN_LEFT_EDGE, SCREEN_TOP_EDGE, BACKGROUND_PIXIE);  // starfield
+    Pixie* missile = new Pixie("missile.png", shipStartX, shipStartY, PLAYER_MISSILE_PIXIE);        // player missile
 
-	Sprite background(starsTexture); // the background is a sprite, though we'll never move it around. 
-	// The texture file is 640x480, so scale it up a little to cover 800x600 window
-	background.setScale({ 1.5, 1.5 });// must include vector2 types in curly braces. 
+    ship->setScale(SHIP_SCALE_X, SHIP_SCALE_Y);            // make the ship a bit bigger
+    background->setScale(BG_SCALE_X, BG_SCALE_Y);          // stretch the background to fill the window
+    missile->setScale(MISSILE_SCALE_X, MISSILE_SCALE_Y);   // missile is normal size
 
-	// *** You will have to code to load the  texture for the missile here. 
-	// Then create the missile Sprite. See how the ship was created above to make this work.
-	bool isMissileInFlight = false; // used to know if a missile is 'on screen'. 
+    // ---- Create the alien army (the Army builds all the aliens by itself) ----
+    Army* army = new Army();        // we don't touch individual aliens -- we just talk to the Army
 
-	/*
-	 *    MAIN GAME LOOP BELOW
-	 *     -- define all sprites and variables above. 
-	 *
-	 * As long as the window is open, keep running the animation loop. 
-	 * the window closes when the user clicks the X in the window's upper right corner.
-	 * that "event" is "caught and acted upon in the while loop just a few lines below here.
-	 */
-	while (window.isOpen())
-	{
-		/* check all the window's events that were triggered since the last iteration of the loop
+    // ---- Game state variables ----
+    bool  isMissileInFlight = false;                  // is the player's missile on screen right now?
+    int   playerLives = PLAYER_STARTING_LIVES;  // how many lives the player has left
+    int   playerScore = STARTING_SCORE;         // the player's current score
+    bool  gameOver = false;                  // has the game ended yet?
+    bool  playerWon = false;                  // if the game ended, did the player win?
+    bool  isRespawning = false;                  // are we in the brief pause after a hit?
+    bool  isInvulnerable = false;                  // is the ship in its safe window after respawning?
+    Clock respawnTimer;                               // times the brief respawn pause
+    Clock invulnerabilityTimer;                       // times the safe window after a respawn
 
-		 * This while loop checks to see if anything happened since last time
-		 * we drew the window and all its graphics. 
-		 * In the while test an "optional" variable is created. This is an advanced 
-		 *   concept where a variable "might" have a value - it's optional.
-		 *   The "window.pollEvent()" function might or might not return an event.
-		 *   If it doesn't return an event (no event happened) then the variable "event"
-		 *   will not have a value. This will test as false in the while loop. 
-		 * 
-		 * This is a C++ version 17 function. It is why this solution adds c17 to the properties
-		 */
-		while (const std::optional event = window.pollEvent()) // get a polling event. 
-		{
-			// if (event.type == Event::Closed) // Did the user kill the window by pressing the "X"?
-			if (event->is<sf::Event::Closed>()) // new 3.0.0 check on event "what *is* it?"
-				window.close();
-			//else if (event.type == Event::KeyPressed) // did the user press a key on the keyboard?
-			else if (const auto* keyPressed = event->getIf<sf::Event::KeyPressed>())
-			{
-				// if the key that was pressed was a space, fire a missile. 
-				if (keyPressed->scancode == sf::Keyboard::Scancode::Space)
-				{
-					// Time to fire the missile. Set it's position above the ship.
-					// You can create a Vector Variable to store an X-Y position.
-					//   Vector2f missileLocation = ship.getposition(); 
-					// Then you can make the missile have this position
-					// missile.setPosition(missileLocation); 
-					// then you can move the missile "up" and "to the right" by
-					//     moving it positive distance in the x direction and 
-					//     moving it negative position in the y direction (up)
-					//  missile.move({10, -10}); 
+    // ---- Load the font for the HUD (score, lives, and end-of-game message) ----
+    // We try the Windows system font folder first since it's almost always there.
+    // If that somehow fails, we try the project folder as a backup.
+    Font font;                                                          // the font object
+    if (!font.openFromFile("C:\\Windows\\Fonts\\arial.ttf"))            // try the system font first
+    {
+        if (!font.openFromFile("arial.ttf"))                            // fall back to the project folder
+        {
+            cout << "ERROR: couldn't load arial.ttf anywhere." << endl;
+            return EXIT_FAILURE;                                         // give up if neither works
+        }
+    }
 
-					// set the missile boolean to be TRUE!
-					isMissileInFlight = true;
-				}   
-			}
-		}
+    // ---- Set up the "Lives:" text in the top-left corner ----
+    Text livesText(font);                                    // SFML 3.0 needs the font in the constructor
+    livesText.setCharacterSize(HUD_TEXT_SIZE);               // how big the text is
+    livesText.setFillColor(Color::White);                    // white text
+    livesText.setPosition({ HUD_LIVES_X, HUD_LIVES_Y });     // top-left corner of the window
 
-		//===========================================================
-		// Everything from here to the end of the loop is where you put your
-		// code to produce ONE frame of the animation. The next iteration of the loop will
-		// render the next frame, and so on. All this happens ~ 60 times/second.
-		//===========================================================
+    // ---- Set up the "Score:" text in the top-right corner ----
+    Text scoreText(font);                                    // same idea -- font in the constructor
+    scoreText.setCharacterSize(HUD_TEXT_SIZE);               // same size as the lives text
+    scoreText.setFillColor(Color::White);                    // white text
+    scoreText.setPosition({ HUD_SCORE_X, HUD_SCORE_Y });     // top-right area
 
-		// draw background first, so everything that's drawn later 
-		// will appear on top of background
-		window.draw(background);
+    // ---- Set up the big end-of-game message (only shown when game ends) ----
+    Text messageText(font);                                  // the big "YOU WIN" or "GAME OVER" text
+    messageText.setCharacterSize(MESSAGE_SIZE);              // bigger font for impact
+    messageText.setFillColor(Color::Yellow);                 // yellow so it stands out
+    messageText.setPosition({ MESSAGE_X, MESSAGE_Y });       // roughly centered on the screen
 
-		// call the function that will move this ship.
-		// the "moveship(..)" function checks for arrow keys pressed 
-		//    and changes the ships x and y coordinates to move it on the screen.
-		moveShip(ship);
+    // =========================================================================
+    // MAIN GAME LOOP -- runs every frame until the window closes
+    // =========================================================================
+    while (window.isOpen())
+    {
+        // -------- PART 1: HANDLE INPUT EVENTS --------
+        while (const std::optional event = window.pollEvent())
+        {
+            if (event->is<sf::Event::Closed>())
+            {
+                window.close();   // player clicked the X -- shut the window down
+            }
+            else if (const auto* keyPressed = event->getIf<sf::Event::KeyPressed>())
+            {
+                // only handle the space bar, and only if the game isn't over
+                if (keyPressed->scancode == sf::Keyboard::Scancode::Space && !gameOver)
+                {
+                    // only fire if there isn't already a missile in the air
+                    if (!isMissileInFlight)
+                    {
+                        // spawn the missile just above the ship's current position
+                        missile->setPosition(ship->getX() + MISSILE_OFFSET_X,
+                            ship->getY() + MISSILE_OFFSET_Y);
+                        isMissileInFlight = true;   // mark it as active so it gets drawn and moved
+                    }
+                }
+            }
+        }
 
-		// After checking for ship movement, draw the ship on top of background 
-		// (the ship from previous frame was erased when we drew background)
-		window.draw(ship);
+        // -------- PART 2: UPDATE GAME STATE (only if game is still running) --------
+        if (!gameOver)
+        {
+            if (isRespawning)
+            {
+                // we're in the brief pause after the ship got hit
+                // nothing moves for the player during this pause -- just wait it out
+                if (respawnTimer.getElapsedTime().asSeconds() >= RESPAWN_PAUSE_SECONDS)
+                {
+                    isRespawning = false;                            // pause is over
+                    ship->setPosition(shipStartX, shipStartY);       // put the ship back at the start
+                    isInvulnerable = true;                           // give a brief safe window
+                    invulnerabilityTimer.restart();                  // start counting the safe window
+                }
+            }
+            else
+            {
+                // ---- Normal gameplay ----
 
-		if (isMissileInFlight)
-		{   
-			
-			// move it "up" the screen by decreasing 'y' using missile.move({deltax, deltay});
-			// in later work you will check to see if the missile hit anything.
-			// Don't forget to draw the missile in its new position in the if statement below 
+                // if the safe window is active, check whether it's expired yet
+                if (isInvulnerable &&
+                    invulnerabilityTimer.getElapsedTime().asSeconds() >= INVULNERABLE_SECONDS)
+                {
+                    isInvulnerable = false;   // safe window is over -- ship can be hit again
+                }
 
-			// Don't forget to see if the missile is off screen!
-			//     You can check the Y position of the missile like this:
-			//         if (missile.getposition().y ....) {
-			// if it's moved off the top, set the boolean to false!
-			// if the missile has not gone off the top of the screen, draw it!
-			// this is the default now, but the statement below should be inside an if block.
-			isMissileInFlight = false; 
-				
-		}
+                // move the ship left or right based on the arrow keys
+                moveShip(*ship);
 
-		// end the current frame; this makes everything that we have 
-		// already "drawn" actually shows up on the screen
-		window.display();
+                // if the player missile is flying, move it up and check if it left the screen
+                if (isMissileInFlight)
+                {
+                    missile->move(ZERO_DISTANCE, -MISSILE_MOVE_DISTANCE);   // slide upward
+                    if (missile->getY() < SCREEN_TOP_EDGE)                   // past the top edge?
+                    {
+                        isMissileInFlight = false;                            // reset -- can fire again
+                    }
+                }
 
-		// At this point the frame we have built is now visible on screen.
-		// Now control will go back to the top of the animation loop
-		// to build the next frame. Since we begin by drawing the
-		// background, each frame is rebuilt from scratch.
+                // tell the army to do its thing (move aliens, fire missiles, etc.)
+                army->update();
 
-	} // end body of animation loop
+                // did the player's missile hit an alien?
+                if (isMissileInFlight && army->checkPlayerMissileHit(*missile))
+                {
+                    isMissileInFlight = false;          // missile is used up -- hide it
+                    playerScore += POINTS_PER_ALIEN;    // add points for the kill
+                }
 
-	return 0;
+                // did any alien missile hit the ship? (skip this check during the safe window)
+                if (!isInvulnerable && army->checkShipHit(*ship))
+                {
+                    playerLives--;                         // take away one life
+                    army->clearMissiles();                 // wipe the screen so no chain deaths
+                    if (playerLives <= NO_LIVES_LEFT)
+                    {
+                        gameOver = true;                    // out of lives -- game ends
+                        playerWon = false;                  // the aliens won
+                    }
+                    else
+                    {
+                        isRespawning = true;                // start the brief respawn pause
+                        respawnTimer.restart();             // reset the timer for the pause
+                    }
+                }
+
+                // did the aliens drop all the way to the ship's level? if so they win
+                if (army->hasReachedShip(ship->getY()))
+                {
+                    gameOver = true;     // game is over
+                    playerWon = false;   // aliens made it -- player loses
+                }
+
+                // did the player kill every alien? if so the player wins
+                if (army->isEmpty())
+                {
+                    gameOver = true;    // game is over
+                    playerWon = true;   // player wiped them all out -- player wins
+                }
+            }
+        }
+
+        // -------- PART 3: UPDATE THE HUD TEXT --------
+        // we rebuild these strings every frame so lives and score stay current
+        livesText.setString("Lives: " + to_string(playerLives));   // shows "Lives: 3" etc.
+        scoreText.setString("Score: " + to_string(playerScore));   // shows "Score: 40" etc.
+
+        // -------- PART 4: DRAW EVERYTHING --------
+        background->draw(window);   // background goes first (everything else goes on top)
+
+        // hide the ship during the brief respawn pause, otherwise draw it normally
+        if (!isRespawning)
+        {
+            ship->draw(window);    // draw the ship sprite
+        }
+
+        if (isMissileInFlight)
+        {
+            missile->draw(window);   // only draw the player missile if it's actually flying
+        }
+
+        army->draw(window);          // army draws all its aliens and missiles
+
+        // HUD text goes on top of everything
+        window.draw(livesText);      // shows the lives count
+        window.draw(scoreText);      // shows the score
+
+        // if the game ended, show the win/lose message on top of everything else
+        if (gameOver)
+        {
+            if (playerWon)
+            {
+                messageText.setString("YOU WIN!!!!!!!!");    // player killed every alien
+            }
+            else
+            {
+                messageText.setString("GAME OVER YOU SUCK");   // player lost (no lives or aliens reached the ship)
+            }
+            window.draw(messageText);                 // draw the big message
+        }
+
+        window.display();   // flip the buffer -- actually show this frame on screen
+
+    } // end of main game loop
+
+    // ---- Clean up heap memory before the program ends ----
+    delete ship;         // free ship memory
+    delete background;   // free background memory
+    delete missile;      // free player missile memory
+    delete army;         // Army's destructor cleans up its aliens and missiles
+
+    return 0;
 }
-
